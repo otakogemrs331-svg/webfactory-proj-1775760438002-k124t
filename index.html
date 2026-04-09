@@ -1,0 +1,117 @@
+[server.js]
+```javascript
+const express = require('express');
+const { Pool } = require('pg');
+const bcrypt = require('bcryptjs');
+const app = express();
+
+app.use(express.json());
+
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+
+app.get('/api/stats/:userId', async (req, res) => {
+  try {
+    const { rows } = await pool.query('SELECT * FROM dashboard_stats WHERE user_id = $1', [req.params.userId]);
+    res.json(rows[0] || { total_tasks: 0, completed_tasks: 0, progress_percentage: 0 });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.get('/api/projects/:userId', async (req, res) => {
+  const { rows } = await pool.query('SELECT * FROM projects WHERE user_id = $1 ORDER BY created_at DESC', [req.params.userId]);
+  res.json(rows);
+});
+
+app.post('/api/tasks', async (req, res) => {
+  const { project_id, title, description, priority, due_date } = req.body;
+  const result = await pool.query(
+    'INSERT INTO tasks (project_id, title, description, priority, due_date) VALUES ($1, $2, $3, $4, $5) RETURNING *',
+    [project_id, title, description, priority, due_date]
+  );
+  res.json(result.rows[0]);
+});
+
+app.listen(3000, () => console.log('Server running on port 3000'));
+```
+
+[schema.sql]
+```sql
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+
+CREATE TABLE users (
+    user_id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    email VARCHAR(255) UNIQUE NOT NULL,
+    password_hash TEXT NOT NULL,
+    full_name VARCHAR(100),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE projects (
+    project_id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id UUID REFERENCES users(user_id) ON DELETE CASCADE,
+    title VARCHAR(255) NOT NULL,
+    description TEXT,
+    status VARCHAR(50) DEFAULT 'active',
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE tasks (
+    task_id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    project_id UUID REFERENCES projects(project_id) ON DELETE CASCADE,
+    title VARCHAR(255) NOT NULL,
+    description TEXT,
+    priority VARCHAR(20) DEFAULT 'medium',
+    is_completed BOOLEAN DEFAULT FALSE,
+    due_date TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX idx_projects_user ON projects(user_id);
+CREATE INDEX idx_tasks_project ON tasks(project_id);
+
+CREATE OR REPLACE VIEW dashboard_stats AS
+SELECT 
+    user_id,
+    COUNT(task_id) AS total_tasks,
+    COUNT(*) FILTER (WHERE is_completed = TRUE) AS completed_tasks,
+    ROUND((COUNT(*) FILTER (WHERE is_completed = TRUE)::numeric / NULLIF(COUNT(task_id), 0)) * 100, 2) AS progress_percentage
+FROM tasks
+JOIN projects USING (project_id)
+GROUP BY user_id;
+```
+
+[frontend.js]
+```javascript
+import React, { useEffect, useState } from 'react';
+
+export default function App() {
+  const [stats, setStats] = useState({ total_tasks: 0, progress_percentage: 0 });
+  
+  useEffect(() => {
+    fetch('/api/stats/YOUR_USER_ID_HERE')
+      .then(res => res.json())
+      .then(data => setStats(data));
+  }, []);
+
+  return (
+    <div className="min-h-screen bg-neutral-50 text-neutral-900 font-sans">
+      <nav className="flex items-center justify-between px-8 py-6 border-b border-neutral-200">
+        <div className="text-2xl font-bold tracking-tighter">DESIGN.FLOW</div>
+        <div className="flex gap-4 items-center">
+            <span className="text-xs font-bold uppercase">Progress: {stats.progress_percentage}%</span>
+        </div>
+      </nav>
+
+      <section className="px-8 py-12">
+        <h1 className="text-4xl font-bold tracking-tighter mb-8">Dashboard</h1>
+        <div className="grid md:grid-cols-3 gap-6">
+            <div className="p-6 bg-white border border-neutral-200 rounded-lg">
+                <p className="text-neutral-500 uppercase text-[10px] tracking-widest">Total Tasks</p>
+                <h2 className="text-4xl font-bold">{stats.total_tasks}</h2>
+            </div>
+            {/* Additional UI components linked to schema endpoints */}
+        </div>
+      </section>
+    </div>
+  );
+}
+```
